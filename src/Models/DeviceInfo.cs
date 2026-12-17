@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Windows.Media;
 using Brush = System.Windows.Media.Brush;
@@ -7,6 +10,13 @@ using Color = System.Windows.Media.Color;
 
 namespace GHubWidget.Models
 {
+    public class DpiLevelItem
+    {
+        public int Value { get; init; }
+        public bool IsActive { get; init; }
+        public string Label => Value.ToString();
+    }
+
     public class DeviceInfo : INotifyPropertyChanged
     {
         private string _id = string.Empty;
@@ -20,6 +30,91 @@ namespace GHubWidget.Models
         private bool _isActive = true;
         private string _connectionType = "WIRELESS";
         private bool _isDarkTheme = true;
+        private int _activeDpi = 0;
+
+        public ObservableCollection<DpiLevelItem> DpiLevels { get; } = new();
+
+        public int ActiveDpi
+        {
+            get => _activeDpi;
+            private set
+            {
+                if (_activeDpi != value)
+                {
+                    _activeDpi = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(HasDpiInfo));
+                    OnPropertyChanged(nameof(ActiveDpiText));
+                }
+            }
+        }
+
+        public bool IsMouse
+        {
+            get
+            {
+                var upper = (_deviceType + " " + _name).ToUpperInvariant();
+                return upper.Contains("MOUSE") || upper.Contains("SUPERLIGHT") ||
+                       upper.Contains("G305") || upper.Contains("G502") ||
+                       upper.Contains("G703") || upper.Contains("G903") ||
+                       upper.Contains("G303") || upper.Contains("G PRO");
+            }
+        }
+
+        public bool HasDpiInfo => IsMouse && (DpiLevels.Count > 0 || _activeDpi > 0);
+        public string ActiveDpiText => _activeDpi > 0 ? $"{_activeDpi} DPI" : string.Empty;
+
+        public void UpdateDpi(int activeDpi, IReadOnlyList<int>? levels)
+        {
+            if (activeDpi > 0)
+            {
+                ActiveDpi = activeDpi;
+            }
+
+            if (levels != null && levels.Count > 0)
+            {
+                var distinct = levels.Where(v => v > 0).Distinct().OrderBy(v => v).ToList();
+                if (_activeDpi > 0 && !distinct.Contains(_activeDpi))
+                {
+                    distinct.Add(_activeDpi);
+                    distinct.Sort();
+                }
+
+                bool changed = distinct.Count != DpiLevels.Count ||
+                               distinct.Zip(DpiLevels, (v, item) => item.Value != v || item.IsActive != (v == _activeDpi)).Any(diff => diff);
+
+                if (changed)
+                {
+                    DpiLevels.Clear();
+                    foreach (var v in distinct)
+                    {
+                        DpiLevels.Add(new DpiLevelItem { Value = v, IsActive = v == _activeDpi });
+                    }
+                    OnPropertyChanged(nameof(HasDpiInfo));
+                }
+            }
+            else if (_activeDpi > 0 && DpiLevels.Count > 0)
+            {
+                // Refresh active highlight on existing levels
+                var values = DpiLevels.Select(x => x.Value).ToList();
+                if (!values.Contains(_activeDpi))
+                {
+                    values.Add(_activeDpi);
+                    values.Sort();
+                }
+                DpiLevels.Clear();
+                foreach (var v in values)
+                {
+                    DpiLevels.Add(new DpiLevelItem { Value = v, IsActive = v == _activeDpi });
+                }
+                OnPropertyChanged(nameof(HasDpiInfo));
+            }
+            else if (_activeDpi > 0 && DpiLevels.Count == 0)
+            {
+                DpiLevels.Add(new DpiLevelItem { Value = _activeDpi, IsActive = true });
+                OnPropertyChanged(nameof(HasDpiInfo));
+            }
+        }
 
         public void SetTheme(bool isDark)
         {
@@ -291,15 +386,18 @@ namespace GHubWidget.Models
             }
         }
 
+        /// <summary>
+        /// Official Windows 11 Segoe Fluent Icons glyph for each peripheral category.
+        /// </summary>
         public string DeviceCategoryIcon
         {
             get
             {
                 var upper = (_deviceType + " " + _name).ToUpperInvariant();
-                if (upper.Contains("HEADSET") || upper.Contains("FONE") || upper.Contains("AUDIO")) return "🎧";
-                if (upper.Contains("KEYBOARD") || upper.Contains("TECLADO") || upper.Contains("TKL")) return "⌨️";
-                if (upper.Contains("MOUSE") || upper.Contains("SUPERLIGHT")) return "🖱️";
-                return "🎮";
+                if (upper.Contains("HEADSET") || upper.Contains("FONE") || upper.Contains("AUDIO")) return "\uE7F6"; // Headphones
+                if (upper.Contains("KEYBOARD") || upper.Contains("TECLADO") || upper.Contains("TKL")) return "\uE765"; // KeyboardClassic
+                if (upper.Contains("MOUSE") || upper.Contains("SUPERLIGHT")) return "\uE962"; // Mouse
+                return "\uE7FC"; // Game
             }
         }
 

@@ -9,6 +9,71 @@ namespace GHubWidget.Helpers
     {
         public const int WM_NCLBUTTONDOWN = 0xA1;
         public const int HT_CAPTION = 0x2;
+        public const int WM_SETTINGCHANGE = 0x001A;
+        public const int WM_DWMCOLORIZATIONCOLORCHANGED = 0x0320;
+
+        // DWM Windows 11 Native Visual Attributes
+        public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+        public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
+
+        public const int DWMWCP_ROUND = 2;
+        public const int DWMSBT_NONE = 1;
+        public const int DWMSBT_MAINWINDOW = 2;       // Mica
+        public const int DWMSBT_TRANSIENTWINDOW = 3;  // Acrylic (Quick Settings / Flyouts)
+        public const int DWMSBT_TABBEDWINDOW = 4;     // Mica Alt
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MARGINS
+        {
+            public int LeftWidth;
+            public int RightWidth;
+            public int TopHeight;
+            public int BottomHeight;
+        }
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+        /// <summary>
+        /// Applies native Windows 11 DWM backdrop (Acrylic/Mica), 8px rounded corners,
+        /// immersive dark/light mode, and hardware-accelerated drop shadow.
+        /// </summary>
+        public static bool ApplyWindows11Backdrop(IntPtr hwnd, bool isDark, string backdropMode = "Acrylic")
+        {
+            if (hwnd == IntPtr.Zero) return false;
+
+            try
+            {
+                var margins = new MARGINS { LeftWidth = -1, RightWidth = -1, TopHeight = -1, BottomHeight = -1 };
+                DwmExtendFrameIntoClientArea(hwnd, ref margins);
+
+                int darkValue = isDark ? 1 : 0;
+                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkValue, sizeof(int));
+
+                int cornerPref = DWMWCP_ROUND;
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
+
+                int backdropType = backdropMode switch
+                {
+                    "Mica" => DWMSBT_MAINWINDOW,
+                    "MicaAlt" => DWMSBT_TABBEDWINDOW,
+                    "Solid" => DWMSBT_NONE,
+                    _ => DWMSBT_TRANSIENTWINDOW
+                };
+
+                int hr = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdropType, sizeof(int));
+                return hr == 0 && backdropType != DWMSBT_NONE;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Log($"ApplyWindows11Backdrop error: {ex.Message}");
+                return false;
+            }
+        }
 
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
@@ -151,9 +216,12 @@ namespace GHubWidget.Helpers
             if (pin)
             {
                 window.Topmost = false;
-                SetWindowPos(helper.Handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                if (helper.Handle != IntPtr.Zero)
+                {
+                    SetWindowPos(helper.Handle, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
             }
-            else
+            else if (helper.Handle != IntPtr.Zero)
             {
                 SetWindowPos(helper.Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
@@ -165,12 +233,18 @@ namespace GHubWidget.Helpers
             if (alwaysOnTop)
             {
                 window.Topmost = true;
-                SetWindowPos(helper.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                if (helper.Handle != IntPtr.Zero)
+                {
+                    SetWindowPos(helper.Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
             }
             else
             {
                 window.Topmost = false;
-                SetWindowPos(helper.Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                if (helper.Handle != IntPtr.Zero)
+                {
+                    SetWindowPos(helper.Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
             }
         }
 

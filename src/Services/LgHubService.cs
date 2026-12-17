@@ -3,9 +3,11 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Linq;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -53,7 +55,12 @@ namespace GHubWidget.Services
                 {
                     var req = $"{{\"path\":\"/battery/{id}/state\",\"verb\":\"GET\"}}";
                     await SendJsonAsync(req, _cts.Token);
+                    await SendJsonAsync($"{{\"path\":\"/dpi/{id}/state\",\"verb\":\"GET\"}}", _cts.Token);
+                    await SendJsonAsync($"{{\"path\":\"/devices/{id}/dpi\",\"verb\":\"GET\"}}", _cts.Token);
                 }
+
+                await SendJsonAsync("{\"path\":\"/cards\",\"verb\":\"GET\"}", _cts.Token);
+                TryLoadDpiFromLocalLghubSettings();
             }
         }
 
@@ -81,9 +88,13 @@ namespace GHubWidget.Services
                         // Subscribe to real-time events from G HUB
                         await SendJsonAsync("{\"path\":\"/devices/state/changed\",\"verb\":\"SUBSCRIBE\"}", ct);
                         await SendJsonAsync("{\"path\":\"/battery/state/changed\",\"verb\":\"SUBSCRIBE\"}", ct);
+                        await SendJsonAsync("{\"path\":\"/dpi/state/changed\",\"verb\":\"SUBSCRIBE\"}", ct);
+                        await SendJsonAsync("{\"path\":\"/devices/dpi/changed\",\"verb\":\"SUBSCRIBE\"}", ct);
+                        await SendJsonAsync("{\"path\":\"/cards/changed\",\"verb\":\"SUBSCRIBE\"}", ct);
 
-                        // Initial device list request
+                        // Initial device list & cards request
                         await SendJsonAsync("{\"path\":\"/devices/list\",\"verb\":\"GET\"}", ct);
+                        await SendJsonAsync("{\"path\":\"/cards\",\"verb\":\"GET\"}", ct);
 
                         // Run listen loop & timer concurrently
                         var listenTask = ListenLoopAsync(_webSocket, ct);
@@ -132,6 +143,8 @@ namespace GHubWidget.Services
                         var req = $"{{\"path\":\"/battery/{id}/state\",\"verb\":\"GET\"}}";
                         await SendJsonAsync(req, ct);
                     }
+
+                    TryLoadDpiFromLocalLghubSettings();
                 }
             }
         }
@@ -191,6 +204,11 @@ namespace GHubWidget.Services
                 else if (path == "/devices/state/changed")
                 {
                     _ = RefreshNowAsync();
+                }
+                else if (path.Contains("dpi", StringComparison.OrdinalIgnoreCase) ||
+                         path.Contains("card", StringComparison.OrdinalIgnoreCase))
+                {
+                    HandleDpiMessage(root, path);
                 }
             }
             catch { }
@@ -270,9 +288,20 @@ namespace GHubWidget.Services
                     }
                 });
 
-                // Always fetch battery state for each device (G HUB responds with SUCCESS if online, or error if off)
+                // Always fetch battery & DPI state for each device
                 _ = SendJsonAsync($"{{\"path\":\"/battery/{id}/state\",\"verb\":\"GET\"}}", CancellationToken.None);
+                if (devType.Contains("MOUSE", StringComparison.OrdinalIgnoreCase) ||
+                    (name != null && (name.Contains("MOUSE", StringComparison.OrdinalIgnoreCase) ||
+                                      name.Contains("SUPERLIGHT", StringComparison.OrdinalIgnoreCase) ||
+                                      name.Contains("G305", StringComparison.OrdinalIgnoreCase) ||
+                                      name.Contains("G502", StringComparison.OrdinalIgnoreCase))))
+                {
+                    _ = SendJsonAsync($"{{\"path\":\"/dpi/{id}/state\",\"verb\":\"GET\"}}", CancellationToken.None);
+                    _ = SendJsonAsync($"{{\"path\":\"/devices/{id}/dpi\",\"verb\":\"GET\"}}", CancellationToken.None);
+                }
             }
+
+            TryLoadDpiFromLocalLghubSettings();
 
             // Mark devices that are no longer reported in deviceInfos as inactive
             WpfApp.Current?.Dispatcher.Invoke(() =>
@@ -371,6 +400,314 @@ namespace GHubWidget.Services
                     }
                 }
             });
+        }
+
+        private void HandleDpiMessage(JsonElement root, string path)
+        {
+            if (root.TryGetProperty("result", out var resProp) &&
+                resProp.TryGetProperty("code", out var codeProp))
+            {
+                var code = codeProp.GetString();
+                if (!string.IsNullOrEmpty(code) && !string.Equals(code, "SUCCESS", StringComparison.OrdinalIgnoreCase))
+                    return;
+            }
+
+            if (!root.TryGetProperty("payload", out var payload))
+                return;
+
+            string? deviceId = null;
+            if (payload.TryGetProperty("deviceId", out var dIdProp))
+            {
+                deviceId = dIdProp.GetString();
+            }
+            else
+            {
+                var parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 && (parts[0] == "dpi" || parts[0] == "devices") && parts[1] != "state" && parts[1] != "dpi")
+                {
+                    deviceId = parts[1];
+                }
+            }
+
+            int activeDpi = 0;
+            var levels = new List<int>();
+            ExtractDpiFromElement(payload, ref activeDpi, levels);
+
+            if (activeDpi <= 0 && levels.Count == 0)
+                return;
+
+            ApplyDpiToMouse(deviceId, activeDpi, levels);
+        }
+
+        private static void ExtractDpiFromElement(JsonElement el, ref int activeDpi, List<int> levels)
+        {
+            if (el.ValueKind == JsonValueKind.Object)
+            {
+                if (el.TryGetProperty("dpiTable", out var dpiTable) && dpiTable.ValueKind == JsonValueKind.Object)
+                {
+                    ReadDpiObject(dpiTable, ref activeDpi, levels);
+                    if (activeDpi > 0 || levels.Count > 0) return;
+                }
+
+                ReadDpiObject(el, ref activeDpi, levels);
+                if (activeDpi > 0 && levels.Count > 0) return;
+
+                foreach (var prop in el.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                    {
+                        ExtractDpiFromElement(prop.Value, ref activeDpi, levels);
+                        if (activeDpi > 0 && levels.Count > 0) return;
+                    }
+                }
+            }
+            else if (el.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in el.EnumerateArray())
+                {
+                    ExtractDpiFromElement(item, ref activeDpi, levels);
+                    if (activeDpi > 0 && levels.Count > 0) return;
+                }
+            }
+        }
+
+        private static void ReadDpiObject(JsonElement obj, ref int activeDpi, List<int> levels)
+        {
+            foreach (var listKey in new[] { "levels", "dpiLevels", "dpis", "dpiSlots" })
+            {
+                if (levels.Count == 0 && obj.TryGetProperty(listKey, out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in arr.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.Number && item.TryGetInt32(out int v) && v >= 50 && v <= 50000)
+                        {
+                            levels.Add(v);
+                        }
+                        else if (item.ValueKind == JsonValueKind.Object)
+                        {
+                            // HERO 2 / modern Logitech mice store levels as { "x": 800, "y": 800 } or { "dpi": 800 }
+                            foreach (var k in new[] { "x", "dpi", "value", "dpiX" })
+                            {
+                                if (item.TryGetProperty(k, out var sub) && sub.ValueKind == JsonValueKind.Number && sub.TryGetInt32(out int sv) && sv >= 50 && sv <= 50000)
+                                {
+                                    levels.Add(sv);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            foreach (var key in new[] { "activeDpi", "currentDpi", "dpi", "defaultDpi" })
+            {
+                if (activeDpi <= 0 && obj.TryGetProperty(key, out var val))
+                {
+                    if (val.ValueKind == JsonValueKind.Number && val.TryGetInt32(out int n))
+                    {
+                        if (n >= 50 && n <= 50000)
+                        {
+                            activeDpi = n;
+                        }
+                        else if (n >= 0 && n < levels.Count)
+                        {
+                            activeDpi = levels[n];
+                        }
+                    }
+                    else if (val.ValueKind == JsonValueKind.Object)
+                    {
+                        foreach (var k in new[] { "x", "dpi", "value", "dpiX" })
+                        {
+                            if (val.TryGetProperty(k, out var sub) && sub.ValueKind == JsonValueKind.Number && sub.TryGetInt32(out int sv) && sv >= 50 && sv <= 50000)
+                            {
+                                activeDpi = sv;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeDpi <= 0 && levels.Count > 0)
+            {
+                foreach (var idxKey in new[] { "activeIndex", "currentIndex", "index", "activeDpiIndex" })
+                {
+                    if (obj.TryGetProperty(idxKey, out var idxProp) && idxProp.ValueKind == JsonValueKind.Number && idxProp.TryGetInt32(out int idx) && idx >= 0 && idx < levels.Count)
+                    {
+                        activeDpi = levels[idx];
+                        break;
+                    }
+                }
+            }
+        }
+
+        private void ApplyDpiToMouse(string? deviceId, int activeDpi, List<int> levels)
+        {
+            WpfApp.Current?.Dispatcher.Invoke(() =>
+            {
+                lock (_deviceMap)
+                {
+                    if (!string.IsNullOrEmpty(deviceId) && _deviceMap.TryGetValue(deviceId, out var target) && target.IsMouse)
+                    {
+                        target.UpdateDpi(activeDpi, levels.Count > 0 ? levels : null);
+                        return;
+                    }
+
+                    foreach (var dev in _deviceMap.Values)
+                    {
+                        if (dev.IsMouse)
+                        {
+                            dev.UpdateDpi(activeDpi, levels.Count > 0 ? levels : null);
+                        }
+                    }
+                }
+            });
+        }
+
+        /// <summary>
+        /// Read-only fallback that inspects %LOCALAPPDATA%\LGHUB\settings.db-wal, settings.db, and settings.json
+        /// for the active mouse dpiTable/dpiSlots without modifying any G HUB files.
+        /// </summary>
+        private void TryLoadDpiFromLocalLghubSettings()
+        {
+            try
+            {
+                var lghubDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "LGHUB");
+
+                var candidates = new[]
+                {
+                    Path.Combine(lghubDir, "settings.db-wal"),
+                    Path.Combine(lghubDir, "settings.db"),
+                    Path.Combine(lghubDir, "settings.json")
+                };
+
+                int bestActive = 0;
+                List<int> bestLevels = new();
+
+                foreach (var file in candidates)
+                {
+                    if (!File.Exists(file)) continue;
+
+                    byte[] rawBytes;
+                    using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    {
+                        rawBytes = new byte[fs.Length];
+                        int offset = 0;
+                        while (offset < rawBytes.Length)
+                        {
+                            int read = fs.Read(rawBytes, offset, rawBytes.Length - offset);
+                            if (read <= 0) break;
+                            offset += read;
+                        }
+                    }
+
+                    var content = Encoding.UTF8.GetString(rawBytes);
+
+                    foreach (var anchor in new[] { "\"dpiTable\"", "\"mouseSettings\"", "\"dpiSlots\"" })
+                    {
+                        int searchFrom = content.Length;
+                        int scanned = 0;
+                        while (searchFrom > 0 && scanned < 40)
+                        {
+                            int idx = content.LastIndexOf(anchor, searchFrom - 1, StringComparison.Ordinal);
+                            if (idx < 0) break;
+                            searchFrom = idx;
+                            scanned++;
+
+                            int braceStart = content.IndexOf('{', idx + anchor.Length);
+                            if (braceStart < 0 || braceStart - idx > 40) continue;
+
+                            string? jsonObj = ExtractBalancedJsonObject(content, braceStart, 2048);
+                            if (jsonObj == null) continue;
+
+                            try
+                            {
+                                using var doc = JsonDocument.Parse(jsonObj);
+                                int a = 0;
+                                var lvls = new List<int>();
+                                ExtractDpiFromElement(doc.RootElement, ref a, lvls);
+                                if (lvls.Count > bestLevels.Count ||
+                                    (lvls.Count == bestLevels.Count && lvls.Count > 0 && a > 0 && bestActive == 0) ||
+                                    (bestLevels.Count == 0 && a > 0 && bestActive == 0))
+                                {
+                                    bestActive = a;
+                                    bestLevels = lvls;
+                                    if (bestLevels.Count >= 2 && bestActive > 0)
+                                    {
+                                        ApplyDpiToMouse(null, bestActive, bestLevels);
+                                        return;
+                                    }
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+
+                    if (bestLevels.Count > 0 || bestActive > 0)
+                    {
+                        ApplyDpiToMouse(null, bestActive, bestLevels);
+                        return;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Helpers.AppLogger.Log($"TryLoadDpiFromLocalLghubSettings error: {ex.Message}");
+            }
+        }
+
+        private static string? ExtractBalancedJsonObject(string source, int startBraceIndex, int maxLength)
+        {
+            int depth = 0;
+            bool inString = false;
+            bool escape = false;
+            int limit = Math.Min(source.Length, startBraceIndex + maxLength);
+            var sb = new StringBuilder(256);
+
+            for (int i = startBraceIndex; i < limit; i++)
+            {
+                char c = source[i];
+                // Skip non-printable binary control bytes from SQLite page headers
+                if (c < 0x20 && c != '\r' && c != '\n' && c != '\t')
+                {
+                    continue;
+                }
+
+                sb.Append(c);
+
+                if (escape)
+                {
+                    escape = false;
+                    continue;
+                }
+                if (c == '\\' && inString)
+                {
+                    escape = true;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    inString = !inString;
+                    continue;
+                }
+
+                if (!inString)
+                {
+                    if (c == '{') depth++;
+                    else if (c == '}')
+                    {
+                        depth--;
+                        if (depth == 0)
+                        {
+                            return sb.ToString();
+                        }
+                    }
+                }
+            }
+
+            return null;
         }
 
         private async Task SendJsonAsync(string json, CancellationToken ct)

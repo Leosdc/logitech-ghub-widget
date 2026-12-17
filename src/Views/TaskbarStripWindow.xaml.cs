@@ -20,6 +20,7 @@ using Orientation = System.Windows.Controls.Orientation;
 using ContextMenu = System.Windows.Controls.ContextMenu;
 using MenuItem = System.Windows.Controls.MenuItem;
 using Point = System.Windows.Point;
+using FontFamily = System.Windows.Media.FontFamily;
 
 namespace GHubWidget.Views
 {
@@ -263,44 +264,46 @@ namespace GHubWidget.Views
                 Tag = dev
             };
 
-            if (!_isDarkTheme)
-            {
-                pill.MouseEnter += (s, e) =>
-                {
-                    pill.Background = new SolidColorBrush(Color.FromArgb(20, 0, 0, 0));
-                    pill.BorderBrush = new SolidColorBrush(Color.FromArgb(35, 0, 0, 0));
-                };
-                pill.MouseLeave += (s, e) =>
-                {
-                    pill.Background = Brushes.Transparent;
-                    pill.BorderBrush = Brushes.Transparent;
-                };
-            }
-
             var stack = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center
             };
 
+            var fluentIcons = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+
             var txtIcon = new TextBlock
             {
                 Text = GetDeviceGlyph(dev),
-                FontSize = 13,
-                Margin = new Thickness(0, 0, 5, 0),
+                FontFamily = fluentIcons,
+                FontSize = 14,
+                Margin = new Thickness(0, 0, 6, 0),
                 VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var txtChargingIcon = new TextBlock
+            {
+                Text = "\uE945", // Fluent LightningBolt
+                FontFamily = fluentIcons,
+                FontSize = 10.5,
+                Margin = new Thickness(0, 0, 3, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Visibility = Visibility.Collapsed
             };
 
             var txtBattery = new TextBlock
             {
-                FontSize = 12.5,
-                FontWeight = FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center
+                FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center,
+                Tag = txtChargingIcon
             };
 
             UpdatePillContent(pill, txtIcon, txtBattery, dev);
 
             stack.Children.Add(txtIcon);
+            stack.Children.Add(txtChargingIcon);
             stack.Children.Add(txtBattery);
             pill.Child = stack;
 
@@ -350,6 +353,7 @@ namespace GHubWidget.Views
         private void UpdatePillContent(Border pill, TextBlock txtIcon, TextBlock txtBattery, DeviceInfo dev)
         {
             txtIcon.Text = GetDeviceGlyph(dev);
+            var txtCharging = txtBattery.Tag as TextBlock;
 
             Brush iconBrush;
             string batteryText;
@@ -357,34 +361,34 @@ namespace GHubWidget.Views
 
             if (!dev.IsActive)
             {
-                iconBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(180, 180, 180) : Color.FromRgb(110, 110, 110));
+                iconBrush = new SolidColorBrush(_isDarkTheme ? Color.FromArgb(145, 255, 255, 255) : Color.FromArgb(120, 0, 0, 0));
                 batteryText = "OFF";
-                textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(140, 140, 140) : Color.FromRgb(120, 120, 120));
+                textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromArgb(135, 255, 255, 255) : Color.FromArgb(115, 0, 0, 0));
+                if (txtCharging != null) txtCharging.Visibility = Visibility.Collapsed;
             }
             else
             {
                 iconBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(255, 255, 255) : Color.FromRgb(26, 26, 26));
+                batteryText = $"{dev.BatteryPercentage}%";
 
                 if (dev.IsCharging)
                 {
-                    batteryText = $"⚡ {dev.BatteryPercentage}%";
-                    textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(0, 215, 255) : Color.FromRgb(0, 120, 215));
+                    textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(96, 205, 255) : Color.FromRgb(0, 95, 184));
+                    if (txtCharging != null)
+                    {
+                        txtCharging.Foreground = textBrush;
+                        txtCharging.Visibility = Visibility.Visible;
+                    }
                 }
                 else
                 {
-                    batteryText = $"{dev.BatteryPercentage}%";
+                    if (txtCharging != null) txtCharging.Visibility = Visibility.Collapsed;
                     if (dev.BatteryPercentage > 50)
-                    {
-                        textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(108, 203, 95) : Color.FromRgb(16, 140, 16));
-                    }
+                        textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(108, 203, 95) : Color.FromRgb(15, 123, 15));
                     else if (dev.BatteryPercentage > 20)
-                    {
-                        textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(252, 225, 0) : Color.FromRgb(200, 120, 0));
-                    }
+                        textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(252, 225, 0) : Color.FromRgb(158, 98, 0));
                     else
-                    {
-                        textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(255, 75, 75) : Color.FromRgb(220, 40, 0));
-                    }
+                        textBrush = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(255, 153, 164) : Color.FromRgb(196, 43, 28));
                 }
             }
 
@@ -392,9 +396,10 @@ namespace GHubWidget.Views
             txtBattery.Text = batteryText;
             txtBattery.Foreground = textBrush;
 
+            string dpiPart = dev.HasDpiInfo && dev.ActiveDpi > 0 ? $" · {dev.ActiveDpi} DPI" : "";
             string tooltipText = dev.IsActive
-                ? $"{dev.Name}: {dev.BatteryPercentage}%{(dev.IsCharging ? " ⚡ (Carregando)" : "")}\nClique para abrir detalhes"
-                : $"{dev.Name}: [Inativo / Repouso]\nClique para abrir detalhes";
+                ? $"{dev.Name}: {dev.BatteryPercentage}%{(dev.IsCharging ? " (Carregando)" : "")}{dpiPart}"
+                : $"{dev.Name}: Inativo";
             pill.ToolTip = tooltipText;
         }
 
@@ -411,18 +416,29 @@ namespace GHubWidget.Views
                 VerticalAlignment = VerticalAlignment.Center
             };
 
-            var txt = new TextBlock
+            var icon = new TextBlock
             {
-                Text = "⚡ Logitech G",
-                FontSize = 12,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = new SolidColorBrush(_isDarkTheme ? System.Windows.Media.Color.FromRgb(255, 255, 255) : System.Windows.Media.Color.FromRgb(26, 26, 26)),
+                Text = "\uE7FC",
+                FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+                FontSize = 14,
+                Margin = new Thickness(0, 0, 6, 0),
+                Foreground = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(255, 255, 255) : Color.FromRgb(26, 26, 26)),
                 VerticalAlignment = VerticalAlignment.Center
             };
 
+            var txt = new TextBlock
+            {
+                Text = "Logitech G",
+                FontSize = 12,
+                FontWeight = FontWeights.Medium,
+                Foreground = new SolidColorBrush(_isDarkTheme ? Color.FromRgb(255, 255, 255) : Color.FromRgb(26, 26, 26)),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            stack.Children.Add(icon);
             stack.Children.Add(txt);
             pill.Child = stack;
-            pill.ToolTip = "Logitech G HUB Widget: Aguardando dispositivos...";
+            pill.ToolTip = "Logitech G HUB: Aguardando dispositivos...";
 
             pill.MouseEnter += (s, e) =>
             {
@@ -468,10 +484,10 @@ namespace GHubWidget.Views
         private string GetDeviceGlyph(DeviceInfo dev)
         {
             var s = ((dev.DeviceType ?? "") + " " + (dev.Name ?? "")).ToUpperInvariant();
-            if (s.Contains("MOUSE") || s.Contains("SUPERLIGHT")) return "🖱️";
-            if (s.Contains("KEYBOARD") || s.Contains("TECLADO") || s.Contains("TKL")) return "⌨️";
-            if (s.Contains("HEADSET") || s.Contains("HEADPHONE") || s.Contains("FONE") || s.Contains("AUDIO")) return "🎧";
-            return "🔋";
+            if (s.Contains("MOUSE") || s.Contains("SUPERLIGHT") || s.Contains("G305") || s.Contains("G502")) return "\uE962"; // Mouse
+            if (s.Contains("KEYBOARD") || s.Contains("TECLADO") || s.Contains("TKL") || s.Contains("G515")) return "\uE765"; // KeyboardClassic
+            if (s.Contains("HEADSET") || s.Contains("HEADPHONE") || s.Contains("FONE") || s.Contains("AUDIO") || s.Contains("G325")) return "\uE7F6"; // Headphones
+            return "\uE83F"; // Battery
         }
 
         private void ShowContextMenu(DeviceInfo? dev)
@@ -480,25 +496,26 @@ namespace GHubWidget.Views
 
             if (dev != null)
             {
+                string dpiInfo = dev.HasDpiInfo && dev.ActiveDpi > 0 ? $" · {dev.ActiveDpi} DPI" : "";
                 var headerItem = new MenuItem
                 {
-                    Header = $"{dev.Name} - {dev.BatteryPercentage}%",
+                    Header = $"{dev.Name} — {(dev.IsActive ? $"{dev.BatteryPercentage}%{dpiInfo}" : "Inativo")}",
                     IsEnabled = false,
-                    FontWeight = FontWeights.Bold
+                    FontWeight = FontWeights.SemiBold
                 };
                 menu.Items.Add(headerItem);
                 menu.Items.Add(new Separator());
             }
 
-            var itemDashboard = new MenuItem { Header = "📊 Abrir Widget Principal" };
+            var itemDashboard = new MenuItem { Header = "Abrir janela principal" };
             itemDashboard.Click += (s, e) => _onOpenMainWindow();
             menu.Items.Add(itemDashboard);
 
-            var itemSettings = new MenuItem { Header = "⚙️ Configurações" };
+            var itemSettings = new MenuItem { Header = "Configurações" };
             itemSettings.Click += (s, e) => _onOpenSettings();
             menu.Items.Add(itemSettings);
 
-            var itemGHub = new MenuItem { Header = "🚀 Abrir Logitech G HUB" };
+            var itemGHub = new MenuItem { Header = "Abrir Logitech G HUB" };
             itemGHub.Click += (s, e) =>
             {
                 try
@@ -515,13 +532,13 @@ namespace GHubWidget.Views
 
             menu.Items.Add(new Separator());
 
-            var itemRefresh = new MenuItem { Header = "🔄 Atualizar Agora" };
+            var itemRefresh = new MenuItem { Header = "Atualizar agora" };
             itemRefresh.Click += async (s, e) => await _service.RefreshNowAsync();
             menu.Items.Add(itemRefresh);
 
             menu.Items.Add(new Separator());
 
-            var itemExit = new MenuItem { Header = "❌ Fechar Widget" };
+            var itemExit = new MenuItem { Header = "Fechar" };
             itemExit.Click += (s, e) => _onExit();
             menu.Items.Add(itemExit);
 

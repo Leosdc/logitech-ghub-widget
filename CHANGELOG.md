@@ -6,6 +6,22 @@ O formato segue o padrão [Keep a Changelog](https://keepachangelog.com/pt-BR/1.
 
 ---
 
+## [1.4.0] - 2026-12-17
+
+### 🎨 Windows 11 Fluent Design, DWM Acrylic, DPI & Novo Ícone
+- **Redesign Windows 11 Fluent (`Windows11Theme.xaml` + `ThemeHelper.cs`):**
+  - Tokens dinâmicos de tema claro/escuro sincronizados com a cor de destaque nativa do Windows 11 (`AccentPalette`).
+  - Suporte a seleção de material de fundo (**Acrílico**, **Mica** e **Sólido**) via `DWMWA_SYSTEMBACKDROP_TYPE` com camada translúcida calibrada.
+- **Correção da janela fantasma no startup:**
+  - Removido `StartupUri="MainWindow.xaml"` em favor de `StartInitialMode()` no `App.xaml.cs`, iniciando diretamente na barra de tarefas sem exibir janela vazia.
+  - Removido `SWP_SHOWWINDOW` de `NativeMethods.SetAlwaysOnTop` para evitar reexibição forçada de HWNDs ocultos.
+- **Exibição de DPI de Mouses Logitech G:**
+  - Leitura via WebSocket do G HUB e exibição dos níveis de DPI ativos nos cartões da janela principal e do flyout.
+- **Novo ícone multi-resolução Fluent Design (`icon.ico`):**
+  - Substituído o ícone antigo (766 bytes) por um pacote `.ico` nítido com 7 resoluções (`16px` a `256px`, 32-bit RGBA).
+
+---
+
 ## [1.3.4] - 2026-11-07
 
 ### 🎨 Contraste Adaptativo de Ícones (Tema Escuro & Tema Claro)

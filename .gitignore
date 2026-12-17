@@ -24,3 +24,11 @@ __pycache__/
 *.pyc
 gnome-extension/schemas/gschemas.compiled
 gnome-extension/*.shell-extension.zip
+
+# Local SDD governance & secrets (public repo)
+.session.json
+.env
+.env.*
+!.env.example
+specs/
+docs/REGISTRY.json
