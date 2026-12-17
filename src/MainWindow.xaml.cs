@@ -1,13 +1,11 @@
 using System;
 using System.Diagnostics;
-using System.Drawing;
 using System.IO;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Forms;
+using System.Windows.Media.Animation;
 using Microsoft.Win32;
 using GHubWidget.Helpers;
 using GHubWidget.Models;
@@ -21,8 +19,6 @@ namespace GHubWidget
 {
     public partial class MainWindow : Window
     {
-        private const int WM_SETTINGCHANGE = 0x001A;
-
         private readonly LgHubService _service = new();
         private AppSettings _settings = new();
         private TrayManager? _trayManager;
@@ -30,31 +26,54 @@ namespace GHubWidget
         private TaskbarStripWindow? _stripWindow;
         private bool _isExplicitExit = false;
         private bool _isInitialized = false;
+        private bool _suppressUiEvents = false;
 
         public MainWindow()
         {
             InitializeComponent();
-            new WindowInteropHelper(this).EnsureHandle();
             InitializeWidget();
+        }
+
+        public void StartInitialMode()
+        {
+            if (_settings.DisplayMode == "FloatingWindow")
+            {
+                EnterWindowMode();
+            }
+            else
+            {
+                EnterTaskbarMode();
+            }
         }
 
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
             var source = (HwndSource?)PresentationSource.FromVisual(this);
-            source?.AddHook(WndProc);
-
-            if (_settings.DisplayMode != "FloatingWindow")
+            if (source != null)
             {
-                EnterTaskbarMode();
+                if (source.CompositionTarget != null)
+                {
+                    source.CompositionTarget.BackgroundColor = Colors.Transparent;
+                }
+                source.AddHook(WndProc);
             }
+
+            ApplyTheme(_settings.ThemeMode);
         }
 
         public void EnterTaskbarMode()
         {
             AppLogger.Log("MainWindow EnterTaskbarMode called.");
             ShowInTaskbar = false;
-            Visibility = Visibility.Hidden;
+            if (IsVisible)
+            {
+                Hide();
+            }
+            else
+            {
+                Visibility = Visibility.Hidden;
+            }
             _trayManager?.UpdateTrayIcons();
             if (_stripWindow != null)
             {
@@ -70,12 +89,12 @@ namespace GHubWidget
             Visibility = Visibility.Visible;
             Show();
 
-            var cursorScreen = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position) 
-                               ?? System.Windows.Forms.Screen.PrimaryScreen 
+            var cursorScreen = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position)
+                               ?? System.Windows.Forms.Screen.PrimaryScreen
                                ?? System.Windows.Forms.Screen.AllScreens[0];
 
-            double targetLeft = cursorScreen.WorkingArea.Right - Width - 30;
-            double targetTop = cursorScreen.WorkingArea.Top + 60;
+            double targetLeft = cursorScreen.WorkingArea.Right - Width - 20;
+            double targetTop = cursorScreen.WorkingArea.Top + 48;
 
             if (!double.IsNaN(_settings.WindowLeft) && !double.IsNaN(_settings.WindowTop))
             {
@@ -101,16 +120,15 @@ namespace GHubWidget
 
             WindowState = WindowState.Normal;
             Activate();
+            ApplyWindowLayering();
+            ApplyTheme(_settings.ThemeMode);
         }
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
-            if (msg == WM_SETTINGCHANGE)
+            if (msg == NativeMethods.WM_SETTINGCHANGE || msg == NativeMethods.WM_DWMCOLORIZATIONCOLORCHANGED)
             {
-                if (_settings.ThemeMode == "System")
-                {
-                    Dispatcher.Invoke(() => ApplyTheme("System"));
-                }
+                Dispatcher.BeginInvoke(() => ApplyTheme(_settings.ThemeMode));
             }
             return IntPtr.Zero;
         }
@@ -121,149 +139,160 @@ namespace GHubWidget
             {
                 InitializeWidget();
             }
+            ApplyTheme(_settings.ThemeMode);
         }
 
         private void InitializeWidget()
         {
             if (_isInitialized) return;
             _isInitialized = true;
+            _suppressUiEvents = true;
 
-            _settings = AppSettings.Load();
-
-            // Hook system theme change notification
-            SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
-
-            // Apply Theme
-            ApplyTheme(_settings.ThemeMode);
-
-            // Display Mode Pills
-            if (_settings.DisplayMode == "FloatingWindow")
+            try
             {
-                RadioModeWindow.IsChecked = true;
-            }
-            else
-            {
-                RadioModeTaskbar.IsChecked = true;
-            }
+                _settings = AppSettings.Load();
+                SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
-            // Taskbar Options
-            ChkHoverFlyout.IsChecked = _settings.HoverFlyoutEnabled;
-            ChkIndividualIcons.IsChecked = _settings.IndividualDeviceIcons;
-            ChkHideInactive.IsChecked = _settings.HideInactiveFromTaskbar;
-            ChkShowTrayIcons.IsChecked = _settings.ShowTrayIconsWithTaskbarStrip;
+                // Display Mode Pills
+                if (_settings.DisplayMode == "FloatingWindow")
+                    RadioModeWindow.IsChecked = true;
+                else
+                    RadioModeTaskbar.IsChecked = true;
 
-            // Theme Pills
-            if (_settings.ThemeMode == "Light")
-                RadioThemeLight.IsChecked = true;
-            else if (_settings.ThemeMode == "Dark")
-                RadioThemeDark.IsChecked = true;
-            else
-                RadioThemeSystem.IsChecked = true;
+                // Taskbar Options
+                ChkHoverFlyout.IsChecked = _settings.HoverFlyoutEnabled;
+                ChkIndividualIcons.IsChecked = _settings.IndividualDeviceIcons;
+                ChkHideInactive.IsChecked = _settings.HideInactiveFromTaskbar;
+                ChkShowTrayIcons.IsChecked = _settings.ShowTrayIconsWithTaskbarStrip;
 
-            // Interval Pills
-            switch (_settings.RefreshIntervalSeconds)
-            {
-                case 2: RadioInterval2.IsChecked = true; break;
-                case 15: RadioInterval15.IsChecked = true; break;
-                case 30: RadioInterval30.IsChecked = true; break;
-                default: RadioInterval5.IsChecked = true; break;
-            }
+                // Theme Pills
+                if (_settings.ThemeMode == "Light") RadioThemeLight.IsChecked = true;
+                else if (_settings.ThemeMode == "Dark") RadioThemeDark.IsChecked = true;
+                else RadioThemeSystem.IsChecked = true;
 
-            // Position & Sizing
-            if (!double.IsNaN(_settings.WindowLeft) && !double.IsNaN(_settings.WindowTop))
-            {
-                Left = Math.Max(10, Math.Min(_settings.WindowLeft, SystemParameters.VirtualScreenWidth - Width - 10));
-                Top = Math.Max(10, Math.Min(_settings.WindowTop, SystemParameters.VirtualScreenHeight - Height - 10));
-            }
-            else
-            {
-                // Align to top-right corner by default like a true Windows widget
-                Left = SystemParameters.WorkArea.Right - Width - 30;
-                Top = 60;
-            }
+                // Backdrop Pills
+                if (_settings.BackdropMode == "Mica") RadioBackdropMica.IsChecked = true;
+                else if (_settings.BackdropMode == "Solid") RadioBackdropSolid.IsChecked = true;
+                else RadioBackdropAcrylic.IsChecked = true;
 
-            // Apply Settings to UI
-            SliderOpacity.Value = _settings.Opacity;
-            MainFrame.Opacity = _settings.Opacity;
-            TxtOpacityValue.Text = $"{(int)(_settings.Opacity * 100)}%";
-
-            ChkAlwaysOnTop.IsChecked = _settings.AlwaysOnTop;
-            ChkPinToDesktop.IsChecked = _settings.PinToDesktop;
-            ChkAutoStart.IsChecked = _settings.AutoStart;
-            ChkLowBatteryAlert.IsChecked = _settings.LowBatteryAlert;
-
-            ApplyWindowLayering();
-
-            // Setup Flyout and Tray Manager
-            SetupTrayManager();
-
-            // Setup Service
-            DevicesList.ItemsSource = _service.Devices;
-            _service.RefreshIntervalSeconds = _settings.RefreshIntervalSeconds;
-
-            _service.ConnectionStatusChanged += (connected, msg) =>
-            {
-                Dispatcher.Invoke(() =>
+                // Interval Pills
+                switch (_settings.RefreshIntervalSeconds)
                 {
-                    if (connected)
+                    case 2: RadioInterval2.IsChecked = true; break;
+                    case 15: RadioInterval15.IsChecked = true; break;
+                    case 30: RadioInterval30.IsChecked = true; break;
+                    default: RadioInterval5.IsChecked = true; break;
+                }
+
+                // Position & Sizing
+                if (!double.IsNaN(_settings.WindowLeft) && !double.IsNaN(_settings.WindowTop))
+                {
+                    Left = Math.Max(10, Math.Min(_settings.WindowLeft, SystemParameters.VirtualScreenWidth - Width - 10));
+                    Top = Math.Max(10, Math.Min(_settings.WindowTop, SystemParameters.VirtualScreenHeight - Height - 10));
+                }
+                else
+                {
+                    Left = SystemParameters.WorkArea.Right - Width - 20;
+                    Top = 48;
+                }
+
+                SliderOpacity.Value = _settings.Opacity;
+                TxtOpacityValue.Text = $"{(int)Math.Round(_settings.Opacity * 100)}%";
+
+                ChkAlwaysOnTop.IsChecked = _settings.AlwaysOnTop;
+                ChkPinToDesktop.IsChecked = _settings.PinToDesktop;
+                ChkAutoStart.IsChecked = _settings.AutoStart;
+                ChkLowBatteryAlert.IsChecked = _settings.LowBatteryAlert;
+
+                ApplyWindowLayering();
+
+                // Setup Flyout and Tray Manager
+                SetupTrayManager();
+
+                // Apply Windows 11 Theme & DWM Backdrop
+                ApplyTheme(_settings.ThemeMode);
+
+                // Setup Service
+                DevicesList.ItemsSource = _service.Devices;
+                _service.RefreshIntervalSeconds = _settings.RefreshIntervalSeconds;
+
+                _service.ConnectionStatusChanged += (connected, msg) =>
+                {
+                    Dispatcher.Invoke(() =>
                     {
-                        StatusDot.Fill = new SolidColorBrush(Color.FromRgb(108, 203, 95));
-                        StatusText.Text = "Conectado";
-                        ConnectingPanel.Visibility = Visibility.Collapsed;
-                        DevicesScrollViewer.Visibility = Visibility.Visible;
-                    }
-                    else
-                    {
-                        StatusDot.Fill = new SolidColorBrush(Color.FromRgb(252, 225, 0));
-                        StatusText.Text = msg;
-                        if (_service.Devices.Count == 0)
+                        if (connected)
                         {
-                            ConnectingPanel.Visibility = Visibility.Visible;
-                            DevicesScrollViewer.Visibility = Visibility.Collapsed;
+                            StatusDot.Fill = new SolidColorBrush(Color.FromRgb(108, 203, 95));
+                            StatusText.Text = "Conectado";
+                            ConnectingPanel.Visibility = Visibility.Collapsed;
+                            DevicesScrollViewer.Visibility = Visibility.Visible;
+                        }
+                        else
+                        {
+                            StatusDot.Fill = new SolidColorBrush(Color.FromRgb(252, 225, 0));
+                            StatusText.Text = msg;
+                            if (_service.Devices.Count == 0)
+                            {
+                                ConnectingPanel.Visibility = Visibility.Visible;
+                                DevicesScrollViewer.Visibility = Visibility.Collapsed;
+                            }
+                        }
+
+                        UpdateFooterInfo();
+                    });
+                };
+
+                _service.Devices.CollectionChanged += (s, args) =>
+                {
+                    if (args.NewItems != null)
+                    {
+                        bool isDark = ResolveIsDark(_settings.ThemeMode);
+                        foreach (DeviceInfo dev in args.NewItems)
+                        {
+                            dev.SetTheme(isDark);
+                            dev.PropertyChanged += (devSender, propArgs) =>
+                            {
+                                if (propArgs.PropertyName == nameof(DeviceInfo.IsActive) ||
+                                    propArgs.PropertyName == nameof(DeviceInfo.BatteryPercentage) ||
+                                    propArgs.PropertyName == nameof(DeviceInfo.IsCharging))
+                                {
+                                    Dispatcher.Invoke(UpdateFooterInfo);
+                                }
+                            };
                         }
                     }
 
-                    UpdateFooterInfo();
-                });
-            };
+                    Dispatcher.Invoke(UpdateFooterInfo);
+                };
 
-            _service.Devices.CollectionChanged += (s, args) =>
-            {
-                if (args.NewItems != null)
+                _service.LowBatteryAlertTriggered += (dev) =>
                 {
-                    foreach (DeviceInfo dev in args.NewItems)
+                    if (_settings.LowBatteryAlert)
                     {
-                        dev.PropertyChanged += (devSender, propArgs) =>
-                        {
-                            if (propArgs.PropertyName == nameof(DeviceInfo.IsActive) ||
-                                propArgs.PropertyName == nameof(DeviceInfo.BatteryPercentage) ||
-                                propArgs.PropertyName == nameof(DeviceInfo.IsCharging))
-                            {
-                                Dispatcher.Invoke(UpdateFooterInfo);
-                            }
-                        };
+                        Dispatcher.Invoke(() => _trayManager?.ShowLowBatteryNotification(dev));
                     }
-                }
+                };
 
-                Dispatcher.Invoke(UpdateFooterInfo);
-            };
-
-            _service.LowBatteryAlertTriggered += (dev) =>
+                _service.Start();
+            }
+            finally
             {
-                if (_settings.LowBatteryAlert)
-                {
-                    Dispatcher.Invoke(() => _trayManager?.ShowLowBatteryNotification(dev));
-                }
-            };
-
-            _service.Start();
+                _suppressUiEvents = false;
+            }
         }
+
+        private static bool ResolveIsDark(string mode) => mode switch
+        {
+            "Dark" => true,
+            "Light" => false,
+            _ => AppSettings.IsSystemDarkTheme()
+        };
 
         private void SetupTrayManager()
         {
             _flyoutWindow = new TaskbarFlyoutWindow(_service, OnOpenMainWindowFromTray, OnOpenSettingsFromTray);
-            bool isDark = _settings.ThemeMode == "Dark" || (_settings.ThemeMode == "System" && AppSettings.IsSystemDarkTheme());
-            _flyoutWindow.ApplyTheme(isDark);
+            bool isDark = ResolveIsDark(_settings.ThemeMode);
+            _flyoutWindow.ApplyTheme(isDark, _settings.BackdropMode);
 
             _trayManager = new TrayManager(
                 _service,
@@ -308,90 +337,67 @@ namespace GHubWidget
 
         private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
         {
-            if (e.Category == UserPreferenceCategory.General || 
-                e.Category == UserPreferenceCategory.Color || 
+            if (e.Category == UserPreferenceCategory.General ||
+                e.Category == UserPreferenceCategory.Color ||
                 e.Category == UserPreferenceCategory.VisualStyle)
             {
-                Dispatcher.Invoke(() =>
-                {
-                    if (_settings.ThemeMode == "System")
-                    {
-                        ApplyTheme("System");
-                    }
-                });
+                Dispatcher.BeginInvoke(() => ApplyTheme(_settings.ThemeMode));
             }
         }
 
         public void ApplyTheme(string mode)
         {
-            bool isDark = mode switch
-            {
-                "Dark" => true,
-                "Light" => false,
-                _ => AppSettings.IsSystemDarkTheme()
-            };
+            bool isDark = ResolveIsDark(mode);
 
-            if (isDark)
-            {
-                Resources["Win11WindowBg"] = new SolidColorBrush(Color.FromRgb(32, 32, 32));
-                Resources["Win11TitleBarBg"] = new SolidColorBrush(Color.FromRgb(38, 38, 38));
-                Resources["Win11WindowBorder"] = new SolidColorBrush(Color.FromRgb(56, 56, 56));
-                Resources["Win11CardBg"] = new SolidColorBrush(Color.FromRgb(43, 43, 43));
-                Resources["Win11CardBorder"] = new SolidColorBrush(Color.FromRgb(62, 62, 62));
-                Resources["Win11Accent"] = new SolidColorBrush(Color.FromRgb(96, 205, 255));
-                Resources["Win11AccentForeground"] = new SolidColorBrush(Color.FromRgb(0, 0, 0));
-                Resources["Win11AccentTint"] = new SolidColorBrush(Color.FromArgb(32, 96, 205, 255));
-                Resources["Win11TextPrimary"] = new SolidColorBrush(Color.FromRgb(255, 255, 255));
-                Resources["Win11TextSecondary"] = new SolidColorBrush(Color.FromRgb(204, 204, 204));
-                Resources["Win11TextMuted"] = new SolidColorBrush(Color.FromRgb(158, 158, 158));
-                Resources["Win11SegmentedBg"] = new SolidColorBrush(Color.FromRgb(28, 28, 28));
-                Resources["Win11SegmentedActive"] = new SolidColorBrush(Color.FromRgb(51, 51, 51));
-                Resources["Win11ProgressTrack"] = new SolidColorBrush(Color.FromRgb(26, 26, 26));
-                Resources["Win11ButtonBg"] = new SolidColorBrush(Color.FromRgb(45, 45, 45));
-                Resources["Win11ButtonBorder"] = new SolidColorBrush(Color.FromRgb(62, 62, 62));
-                Resources["Win11ToggleTrackUnchecked"] = new SolidColorBrush(Color.FromRgb(64, 64, 64));
-                Resources["Win11ToggleBorderUnchecked"] = new SolidColorBrush(Color.FromRgb(96, 96, 96));
-                Resources["Win11ToggleThumbUnchecked"] = new SolidColorBrush(Color.FromRgb(255, 255, 255));
-                Resources["Win11ToggleThumbChecked"] = new SolidColorBrush(Color.FromRgb(0, 0, 0));
-            }
-            else
-            {
-                // Windows 11 Light Theme (Fluent Design contrast & crispness)
-                Resources["Win11WindowBg"] = new SolidColorBrush(Color.FromRgb(243, 243, 243));
-                Resources["Win11TitleBarBg"] = new SolidColorBrush(Color.FromRgb(234, 234, 234));
-                Resources["Win11WindowBorder"] = new SolidColorBrush(Color.FromRgb(212, 212, 212));
-                Resources["Win11CardBg"] = new SolidColorBrush(Color.FromRgb(255, 255, 255));
-                Resources["Win11CardBorder"] = new SolidColorBrush(Color.FromRgb(229, 229, 229));
-                Resources["Win11Accent"] = new SolidColorBrush(Color.FromRgb(0, 95, 184));
-                Resources["Win11AccentForeground"] = new SolidColorBrush(Color.FromRgb(255, 255, 255));
-                Resources["Win11AccentTint"] = new SolidColorBrush(Color.FromArgb(24, 0, 95, 184));
-                Resources["Win11TextPrimary"] = new SolidColorBrush(Color.FromRgb(26, 26, 26));
-                Resources["Win11TextSecondary"] = new SolidColorBrush(Color.FromRgb(94, 94, 94));
-                Resources["Win11TextMuted"] = new SolidColorBrush(Color.FromRgb(120, 120, 120));
-                Resources["Win11SegmentedBg"] = new SolidColorBrush(Color.FromRgb(230, 230, 230));
-                Resources["Win11SegmentedActive"] = new SolidColorBrush(Color.FromRgb(255, 255, 255));
-                Resources["Win11ProgressTrack"] = new SolidColorBrush(Color.FromRgb(235, 235, 235));
-                Resources["Win11ButtonBg"] = new SolidColorBrush(Color.FromRgb(255, 255, 255));
-                Resources["Win11ButtonBorder"] = new SolidColorBrush(Color.FromRgb(215, 215, 215));
-                Resources["Win11ToggleTrackUnchecked"] = new SolidColorBrush(Color.FromRgb(224, 224, 224));
-                Resources["Win11ToggleBorderUnchecked"] = new SolidColorBrush(Color.FromRgb(180, 180, 180));
-                Resources["Win11ToggleThumbUnchecked"] = new SolidColorBrush(Color.FromRgb(94, 94, 94));
-                Resources["Win11ToggleThumbChecked"] = new SolidColorBrush(Color.FromRgb(255, 255, 255));
-            }
+            var hwnd = new WindowInteropHelper(this).Handle;
+            bool backdropApplied = hwnd != IntPtr.Zero &&
+                                   NativeMethods.ApplyWindows11Backdrop(hwnd, isDark, _settings.BackdropMode);
+
+            ThemeHelper.ApplyFluentTheme(
+                Application.Current.Resources,
+                isDark,
+                useNativeBackdrop: backdropApplied,
+                surfaceOpacity: _settings.Opacity);
 
             foreach (var dev in _service.Devices)
             {
                 dev.SetTheme(isDark);
             }
 
-            _flyoutWindow?.ApplyTheme(isDark);
+            UpdatePinIconVisual();
+            _flyoutWindow?.ApplyTheme(isDark, _settings.BackdropMode);
             _stripWindow?.UpdateTheme();
+            _trayManager?.UpdateTheme(isDark);
             _trayManager?.UpdateTrayIcons();
+        }
+
+        private void UpdatePinIconVisual()
+        {
+            if (TxtPinIcon == null || BtnPin == null) return;
+
+            if (_settings.AlwaysOnTop)
+            {
+                TxtPinIcon.Text = "\uE840"; // Pinned
+                TxtPinIcon.Foreground = (System.Windows.Media.Brush)Application.Current.Resources["Win11Accent"];
+                BtnPin.ToolTip = "Sempre no topo (clique para fixar na área de trabalho)";
+            }
+            else if (_settings.PinToDesktop)
+            {
+                TxtPinIcon.Text = "\uE718"; // Pin
+                TxtPinIcon.Foreground = (System.Windows.Media.Brush)Application.Current.Resources["Win11TextPrimary"];
+                BtnPin.ToolTip = "Fixado na área de trabalho (clique para sempre no topo)";
+            }
+            else
+            {
+                TxtPinIcon.Text = "\uE718";
+                TxtPinIcon.Foreground = (System.Windows.Media.Brush)Application.Current.Resources["Win11TextSecondary"];
+                BtnPin.ToolTip = "Janela padrão";
+            }
         }
 
         private void DisplayModeRadio_Changed(object sender, RoutedEventArgs e)
         {
-            if (RadioModeTaskbar == null || RadioModeWindow == null) return;
+            if (_suppressUiEvents || RadioModeTaskbar == null || RadioModeWindow == null) return;
 
             if (RadioModeTaskbar.IsChecked == true)
             {
@@ -411,14 +417,14 @@ namespace GHubWidget
 
         private void ChkHoverFlyout_Changed(object sender, RoutedEventArgs e)
         {
-            if (ChkHoverFlyout == null) return;
+            if (_suppressUiEvents || ChkHoverFlyout == null) return;
             _settings.HoverFlyoutEnabled = ChkHoverFlyout.IsChecked == true;
             _settings.Save();
         }
 
         private void ChkIndividualIcons_Changed(object sender, RoutedEventArgs e)
         {
-            if (ChkIndividualIcons == null) return;
+            if (_suppressUiEvents || ChkIndividualIcons == null) return;
             _settings.IndividualDeviceIcons = ChkIndividualIcons.IsChecked == true;
             _settings.Save();
             _trayManager?.UpdateTrayIcons();
@@ -426,7 +432,7 @@ namespace GHubWidget
 
         private void ChkHideInactive_Changed(object sender, RoutedEventArgs e)
         {
-            if (ChkHideInactive == null) return;
+            if (_suppressUiEvents || ChkHideInactive == null) return;
             _settings.HideInactiveFromTaskbar = ChkHideInactive.IsChecked == true;
             _settings.Save();
             _trayManager?.UpdateTrayIcons();
@@ -434,7 +440,7 @@ namespace GHubWidget
 
         private void ChkShowTrayIcons_Changed(object sender, RoutedEventArgs e)
         {
-            if (ChkShowTrayIcons == null) return;
+            if (_suppressUiEvents || ChkShowTrayIcons == null) return;
             _settings.ShowTrayIconsWithTaskbarStrip = ChkShowTrayIcons.IsChecked == true;
             _settings.Save();
             _trayManager?.UpdateTrayIcons();
@@ -442,7 +448,7 @@ namespace GHubWidget
 
         private void ThemeRadio_Changed(object sender, RoutedEventArgs e)
         {
-            if (RadioThemeSystem == null || RadioThemeLight == null || RadioThemeDark == null) return;
+            if (_suppressUiEvents || RadioThemeSystem == null || RadioThemeLight == null || RadioThemeDark == null) return;
             string mode = "System";
             if (RadioThemeLight.IsChecked == true) mode = "Light";
             else if (RadioThemeDark.IsChecked == true) mode = "Dark";
@@ -452,9 +458,21 @@ namespace GHubWidget
             ApplyTheme(mode);
         }
 
+        private void BackdropRadio_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_suppressUiEvents || RadioBackdropAcrylic == null || RadioBackdropMica == null || RadioBackdropSolid == null) return;
+            string backdrop = "Acrylic";
+            if (RadioBackdropMica.IsChecked == true) backdrop = "Mica";
+            else if (RadioBackdropSolid.IsChecked == true) backdrop = "Solid";
+
+            _settings.BackdropMode = backdrop;
+            _settings.Save();
+            ApplyTheme(_settings.ThemeMode);
+        }
+
         private void IntervalRadio_Changed(object sender, RoutedEventArgs e)
         {
-            if (RadioInterval2 == null || RadioInterval5 == null || RadioInterval15 == null || RadioInterval30 == null) return;
+            if (_suppressUiEvents || RadioInterval2 == null || RadioInterval5 == null || RadioInterval15 == null || RadioInterval30 == null) return;
             int seconds = 5;
             if (RadioInterval2.IsChecked == true) seconds = 2;
             else if (RadioInterval15.IsChecked == true) seconds = 15;
@@ -468,16 +486,16 @@ namespace GHubWidget
         private void Tab_Changed(object sender, RoutedEventArgs e)
         {
             if (ViewDevices == null || ViewSettings == null) return;
-            if (TabDevices?.IsChecked == true)
+            bool showDevices = TabDevices?.IsChecked == true;
+            ViewDevices.Visibility = showDevices ? Visibility.Visible : Visibility.Collapsed;
+            ViewSettings.Visibility = showDevices ? Visibility.Collapsed : Visibility.Visible;
+
+            FrameworkElement activeView = showDevices ? ViewDevices : ViewSettings;
+            var fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(140))
             {
-                ViewDevices.Visibility = Visibility.Visible;
-                ViewSettings.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                ViewDevices.Visibility = Visibility.Collapsed;
-                ViewSettings.Visibility = Visibility.Visible;
-            }
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            activeView.BeginAnimation(OpacityProperty, fade);
         }
 
         private void ApplyWindowLayering()
@@ -485,21 +503,16 @@ namespace GHubWidget
             if (_settings.PinToDesktop)
             {
                 NativeMethods.SetPinToDesktop(this, true);
-                TxtPinIcon.Text = "📌";
-                BtnPin.ToolTip = "Modo: Fixado na Área de Trabalho (Clique para Flutuante)";
             }
             else if (_settings.AlwaysOnTop)
             {
                 NativeMethods.SetAlwaysOnTop(this, true);
-                TxtPinIcon.Text = "🔝";
-                BtnPin.ToolTip = "Modo: Sempre no Topo (Clique para Área de Trabalho)";
             }
             else
             {
                 NativeMethods.SetAlwaysOnTop(this, false);
-                TxtPinIcon.Text = "📌";
-                BtnPin.ToolTip = "Modo: Janela Padrão";
             }
+            UpdatePinIconVisual();
         }
 
         private void UpdateFooterInfo()
@@ -512,21 +525,13 @@ namespace GHubWidget
             }
 
             if (total == 0)
-            {
                 TxtFooterInfo.Text = "Nenhum dispositivo detectado";
-            }
             else if (active == 0)
-            {
-                TxtFooterInfo.Text = $"{total} dispositivo(s) cadastrado(s) (todos inativos)";
-            }
+                TxtFooterInfo.Text = $"{total} dispositivo(s) inativo(s)";
             else if (active == total)
-            {
-                TxtFooterInfo.Text = $"{active} dispositivo(s) conectado(s) e ativo(s)";
-            }
+                TxtFooterInfo.Text = $"{active} dispositivo(s) conectado(s)";
             else
-            {
                 TxtFooterInfo.Text = $"{active} de {total} dispositivo(s) ativo(s)";
-            }
         }
 
         private void Header_MouseDown(object sender, MouseButtonEventArgs e)
@@ -558,8 +563,11 @@ namespace GHubWidget
                 _settings.PinToDesktop = false;
             }
 
+            _suppressUiEvents = true;
             ChkAlwaysOnTop.IsChecked = _settings.AlwaysOnTop;
             ChkPinToDesktop.IsChecked = _settings.PinToDesktop;
+            _suppressUiEvents = false;
+
             _settings.Save();
             ApplyWindowLayering();
         }
@@ -576,25 +584,23 @@ namespace GHubWidget
 
         private void SliderOpacity_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
         {
-            if (MainFrame != null)
-            {
-                MainFrame.Opacity = e.NewValue;
-                if (TxtOpacityValue != null)
-                {
-                    TxtOpacityValue.Text = $"{(int)(e.NewValue * 100)}%";
-                }
-                _settings.Opacity = e.NewValue;
-                _settings.Save();
-            }
+            if (_suppressUiEvents || TxtOpacityValue == null) return;
+            TxtOpacityValue.Text = $"{(int)Math.Round(e.NewValue * 100)}%";
+            _settings.Opacity = e.NewValue;
+            _settings.Save();
+            ApplyTheme(_settings.ThemeMode);
         }
 
         private void ChkAlwaysOnTop_Changed(object sender, RoutedEventArgs e)
         {
+            if (_suppressUiEvents) return;
             _settings.AlwaysOnTop = ChkAlwaysOnTop.IsChecked == true;
             if (_settings.AlwaysOnTop && _settings.PinToDesktop)
             {
+                _suppressUiEvents = true;
                 _settings.PinToDesktop = false;
                 ChkPinToDesktop.IsChecked = false;
+                _suppressUiEvents = false;
             }
             _settings.Save();
             ApplyWindowLayering();
@@ -602,11 +608,14 @@ namespace GHubWidget
 
         private void ChkPinToDesktop_Changed(object sender, RoutedEventArgs e)
         {
+            if (_suppressUiEvents) return;
             _settings.PinToDesktop = ChkPinToDesktop.IsChecked == true;
             if (_settings.PinToDesktop && _settings.AlwaysOnTop)
             {
+                _suppressUiEvents = true;
                 _settings.AlwaysOnTop = false;
                 ChkAlwaysOnTop.IsChecked = false;
+                _suppressUiEvents = false;
             }
             _settings.Save();
             ApplyWindowLayering();
@@ -614,6 +623,7 @@ namespace GHubWidget
 
         private void ChkAutoStart_Changed(object sender, RoutedEventArgs e)
         {
+            if (_suppressUiEvents) return;
             var exePath = Process.GetCurrentProcess().MainModule?.FileName;
             if (!string.IsNullOrEmpty(exePath))
             {
@@ -623,6 +633,7 @@ namespace GHubWidget
 
         private void ChkLowBatteryAlert_Changed(object sender, RoutedEventArgs e)
         {
+            if (_suppressUiEvents) return;
             _settings.LowBatteryAlert = ChkLowBatteryAlert.IsChecked == true;
             _settings.Save();
         }
@@ -672,7 +683,7 @@ namespace GHubWidget
             _flyoutWindow?.Close();
             _service.Dispose();
 
-            System.Windows.Application.Current.Shutdown();
+            Application.Current.Shutdown();
         }
     }
 }

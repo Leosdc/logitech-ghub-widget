@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Windows;
 using System.Windows.Forms;
@@ -22,7 +23,9 @@ namespace GHubWidget.Services
         private readonly Action _onExit;
 
         private readonly Dictionary<string, NotifyIcon> _deviceIcons = new();
+        private readonly List<ContextMenuStrip> _menus = new();
         private NotifyIcon? _fallbackIcon;
+        private bool _isDarkTheme = true;
         private bool _disposed = false;
 
         public TrayManager(
@@ -40,9 +43,29 @@ namespace GHubWidget.Services
             _onOpenSettings = onOpenSettings;
             _onExit = onExit;
 
+            _isDarkTheme = IsEffectiveDarkTaskbar();
             SetupFallbackIcon();
             HookServiceEvents();
             UpdateTrayIcons();
+        }
+
+        public void UpdateTheme(bool isDark)
+        {
+            _isDarkTheme = isDark;
+            foreach (var menu in _menus)
+            {
+                if (menu.IsDisposed) continue;
+                if (menu.Renderer is Win11MenuRenderer renderer)
+                {
+                    renderer.IsDark = isDark;
+                }
+                menu.BackColor = isDark ? Color.FromArgb(44, 44, 44) : Color.FromArgb(249, 249, 249);
+                menu.ForeColor = isDark ? Color.White : Color.FromArgb(26, 26, 26);
+                foreach (ToolStripItem item in menu.Items)
+                {
+                    item.ForeColor = menu.ForeColor;
+                }
+            }
         }
 
         private bool IsEffectiveDarkTaskbar()
@@ -338,44 +361,120 @@ namespace GHubWidget.Services
 
         private ContextMenuStrip CreateContextMenu(DeviceInfo? dev)
         {
-            var menu = new ContextMenuStrip();
-
-            var itemPopup = menu.Items.Add("⚡ Pop-up da Bateria", null, (s, e) =>
+            var renderer = new Win11MenuRenderer(_isDarkTheme);
+            var menu = new ContextMenuStrip
             {
-                _flyoutWindow.ShowAt(Cursor.Position, dev);
-            });
-            itemPopup.Font = new System.Drawing.Font(menu.Font, System.Drawing.FontStyle.Bold);
+                Renderer = renderer,
+                ShowImageMargin = false,
+                Padding = new Padding(4, 4, 4, 4),
+                Font = new Font("Segoe UI Variable Text", 9.5f, System.Drawing.FontStyle.Regular),
+                BackColor = _isDarkTheme ? Color.FromArgb(44, 44, 44) : Color.FromArgb(249, 249, 249),
+                ForeColor = _isDarkTheme ? Color.White : Color.FromArgb(26, 26, 26)
+            };
 
-            menu.Items.Add("🖥️ Janela Flutuante", null, (s, e) =>
+            menu.HandleCreated += (s, _) =>
             {
-                _onOpenMainWindow();
-            });
+                if (s is ContextMenuStrip cms && cms.Handle != IntPtr.Zero)
+                {
+                    int corner = NativeMethods.DWMWCP_ROUND;
+                    NativeMethods.DwmSetWindowAttribute(cms.Handle, NativeMethods.DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+                    int dark = _isDarkTheme ? 1 : 0;
+                    NativeMethods.DwmSetWindowAttribute(cms.Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+                }
+            };
 
-            menu.Items.Add("🔄 Atualizar Dados", null, async (s, e) =>
+            menu.Opening += (s, _) =>
             {
-                await _service.RefreshNowAsync();
-            });
+                if (s is ContextMenuStrip cms && cms.Handle != IntPtr.Zero)
+                {
+                    int dark = _isDarkTheme ? 1 : 0;
+                    NativeMethods.DwmSetWindowAttribute(cms.Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+                }
+            };
 
+            var itemPopup = AddMenuItem(menu, "Pop-up da bateria", () => _flyoutWindow.ShowAt(Cursor.Position, dev));
+            itemPopup.Font = new Font(menu.Font, System.Drawing.FontStyle.Bold);
+
+            AddMenuItem(menu, "Janela flutuante", () => _onOpenMainWindow());
+            AddMenuItem(menu, "Atualizar dados", async () => await _service.RefreshNowAsync());
             menu.Items.Add(new ToolStripSeparator());
-
-            menu.Items.Add("⚙️ Configurações", null, (s, e) =>
-            {
-                _onOpenSettings();
-            });
-
-            menu.Items.Add("🎮 Abrir Logitech G HUB", null, (s, e) =>
-            {
-                LaunchGHub();
-            });
-
+            AddMenuItem(menu, "Configurações", () => _onOpenSettings());
+            AddMenuItem(menu, "Abrir Logitech G HUB", () => LaunchGHub());
             menu.Items.Add(new ToolStripSeparator());
+            AddMenuItem(menu, "Sair", () => _onExit());
 
-            menu.Items.Add("❌ Sair", null, (s, e) =>
-            {
-                _onExit();
-            });
-
+            _menus.Add(menu);
             return menu;
+        }
+
+        private static ToolStripMenuItem AddMenuItem(ContextMenuStrip menu, string text, Action onClick)
+        {
+            var item = new ToolStripMenuItem(text)
+            {
+                Padding = new Padding(6, 5, 14, 5),
+                ForeColor = menu.ForeColor
+            };
+            item.Click += (_, _) => onClick();
+            menu.Items.Add(item);
+            return item;
+        }
+
+        private sealed class Win11MenuRenderer : ToolStripProfessionalRenderer
+        {
+            public bool IsDark { get; set; }
+
+            public Win11MenuRenderer(bool isDark)
+            {
+                IsDark = isDark;
+                RoundedEdges = true;
+            }
+
+            protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+            {
+                var bg = IsDark ? Color.FromArgb(44, 44, 44) : Color.FromArgb(249, 249, 249);
+                using var brush = new SolidBrush(bg);
+                e.Graphics.FillRectangle(brush, e.AffectedBounds);
+            }
+
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {
+                var border = IsDark ? Color.FromArgb(64, 64, 64) : Color.FromArgb(218, 218, 218);
+                using var pen = new Pen(border, 1f);
+                var r = e.AffectedBounds;
+                e.Graphics.DrawRectangle(pen, r.X, r.Y, r.Width - 1, r.Height - 1);
+            }
+
+            protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+            {
+                if (!e.Item.Selected) return;
+
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                var hover = IsDark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(14, 0, 0, 0);
+                var rect = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+                using var path = CreateRoundedRect(rect, 4);
+                using var brush = new SolidBrush(hover);
+                e.Graphics.FillPath(brush, path);
+            }
+
+            protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+            {
+                var line = IsDark ? Color.FromArgb(30, 255, 255, 255) : Color.FromArgb(20, 0, 0, 0);
+                int y = e.Item.Height / 2;
+                using var pen = new Pen(line, 1f);
+                e.Graphics.DrawLine(pen, 8, y, e.Item.Width - 8, y);
+            }
+
+            private static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
+            {
+                int d = radius * 2;
+                var path = new GraphicsPath();
+                path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+                path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+                path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+                path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+                path.CloseFigure();
+                return path;
+            }
         }
 
         private static void LaunchGHub()

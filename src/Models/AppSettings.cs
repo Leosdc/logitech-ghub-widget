@@ -20,6 +20,7 @@ namespace GHubWidget.Models
         public int LowBatteryThreshold { get; set; } = 20;
         public int RefreshIntervalSeconds { get; set; } = 5;
         public string ThemeMode { get; set; } = "System"; // "System", "Dark", "Light"
+        public string BackdropMode { get; set; } = "Acrylic"; // "Acrylic", "Mica", "Solid"
 
         // Display Modes: "TaskbarWidget" (default - individual device icons on taskbar), "FloatingWindow"
         public string DisplayMode { get; set; } = "TaskbarWidget";
